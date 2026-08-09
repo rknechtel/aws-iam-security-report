@@ -1,0 +1,12 @@
+Base Dependancies directly imported by AWSAccessKeyLambda Python Code:
+boto3
+botocore
+datetime
+logging
+psutil
+requests
+
+Dependancies for MS Graph to send Email:
+azure-identity
+microsoftgraph-python
+msgraph-sdk

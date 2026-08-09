@@ -1,0 +1,134 @@
+name: aws-iam-security-report Lambda
+
+# *****************************************************************
+#
+# Project: aws-iam-security-report
+# GitHub Workflow: aws-iam-security-report\.github\workflows\awsiamsecurityreport.yml
+# Date: 07/20/2021
+# Created By: Richard Knechtel
+#
+# Note:
+# Tags trigger this pipeline.
+#
+# Note: 
+# Replace: 123456789012
+# With your account number
+# *****************************************************************
+
+# Pipeline Triggers
+on:
+  workflow_dispatch:
+  push:
+    tags:
+    - security-*
+
+permissions:
+  id-token: write
+  contents: write
+  actions: read
+  security-events: write
+  issues: write
+
+# Set up Variables here:
+env:
+  AWS_REGION: us-east-1
+  S3_BUCKET: build-artifacts
+  APP_NAME: aws-iam-security-report
+  LAMBDA_BASE_NAME: aws-iam-security-report
+  S3_KEY_VAR: aws-iam-security-report_function_s3_object_key
+  VIRTUAL_ENV_FOLDER: v-env/lib/python3.11/site-packages
+  BUILDX_NO_DEFAULT_ATTESTATIONS: 1
+
+jobs:
+  setup-env:
+    name: Setup Environment
+    runs-on: ubuntu-latest
+    outputs:
+      aws_credentials_exist: ${{ steps.check-aws-creds.outputs.aws_credentials_exist }}
+      lambda_function_name: ${{ steps.get-branchenv.outputs.lambda_function_name }}
+    steps:
+      - name: Check AWS credentials
+        id: check-aws-creds
+        run: |
+          if [ -n "$AWS_ACCESS_KEY_ID" ] && [ -n "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "aws_credentials_exist=true" >> "$GITHUB_OUTPUT"
+            echo "AWS credentials already set, skipping credentials configuration"
+          else
+            echo "aws_credentials_exist=false" >> "$GITHUB_OUTPUT"
+            echo "AWS credentials not found, will configure them"
+          fi
+
+      - name: Get Branch Env
+        id: get-branchenv
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          echo "Branch/Tag: $BRANCH"
+
+          case "$BRANCH" in
+            develop)                  DEPLOY_ENV="DEV" ;;
+            master|main)              DEPLOY_ENV="DEV" ;;
+            dev-*)                    DEPLOY_ENV="DEV" ;;
+            qa-*)                     DEPLOY_ENV="QA" ;;
+            staging-*)                DEPLOY_ENV="STAGING" ;;
+            prod-*|security-*)        DEPLOY_ENV="PROD" ;;
+            *)                        DEPLOY_ENV="DEV" ;;
+          esac
+
+
+          DEPLOY_ENV_LOWER=$(echo "$DEPLOY_ENV" | tr '[:upper:]' '[:lower:]')
+          LAMBDA_FUNCTION_NAME=$LAMBDA_BASE_NAME-$DEPLOY_ENV_LOWER
+          echo "LAMBDA_FUNCTION_NAME: $LAMBDA_FUNCTION_NAME"
+          echo "lambda_function_name=$LAMBDA_FUNCTION_NAME" >> $GITHUB_OUTPUT
+          echo "Done with Get branch Env"
+
+  build-aws-iam-security-report-docker:
+    runs-on: ubuntu-latest
+    name: Build and Push the Lambda Docker Coatainer
+    needs: [setup-env]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@a03048d87541d1d9fcf2ecf528a4a65ba9bd7838 # v5
+        if: steps.check-aws-creds.outputs.aws_credentials_exist != 'true'
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/GitHub-OIDCRole
+          aws-region: us-east-1
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@062b18b96a7aff071d4dc91bc00c4c1a7945b076 # v2
+        continue-on-error: false
+
+      - name: Build and Push the Lambda Docker Coatainer
+        # id: build-lambda-docker-container
+        env:
+          LAMBDA_FUNCTION_NAME: ${{ needs.setup-env.outputs.lambda_function_name }}
+        run: | 
+          export SRC_HASH=`find . -type f -exec md5sum {} \\; | sort -k 2 | md5sum | cut -d' ' -f1`
+          echo "SRC_HASH: $SRC_HASH"
+          echo "Lambda Function Name: $LAMBDA_FUNCTION_NAME"
+          echo "Build the Lambda Docker container"
+          docker buildx create --use --name amd64-builder 2>/dev/null || docker buildx use amd64-builder || true
+          docker buildx build --platform linux/amd64 --load -t 123456789012.dkr.ecr.us-east-1.amazonaws.com/security/aws-iam-security-report:$SRC_HASH -t 123456789012.dkr.ecr.us-east-1.amazonaws.com/security/aws-iam-security-report:latest -f ./Dockerfile .
+          echo "Push the Lambda Docker container to ECR"
+          docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/security/aws-iam-security-report:$SRC_HASH
+          docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/security/aws-iam-security-report:latest
+
+          echo "Update the Lambda Function Code if function exists"
+          export FUNCTION_NAME=`aws lambda get-function --function-name $LAMBDA_FUNCTION_NAME | grep FunctionName`
+          if [[ $FUNCTION_NAME == *"$LAMBDA_FUNCTION_NAME"* ]]; then
+            echo "Lambda function: $LAMBDA_FUNCTION_NAME exists, updating the Lambda Function Code"
+            aws lambda update-function-code --function-name $LAMBDA_FUNCTION_NAME --image-uri 123456789012.dkr.ecr.us-east-1.amazonaws.com/security/aws-iam-security-report:latest
+            echo "Lambda function: $LAMBDA_FUNCTION_NAME updated."
+          fi
+
+
+  # run-awsaccesskey-lambda:
+  #   #runs-on: ubuntu-latest
+  #   #runs-on: ubuntu-20.04 # GitHub retired this on 04/15/2025 - Um it's an LTS release!
+  #   runs-on: ubuntu-24.04
+  #   name: Build Push Deploy aws-iam-security-report
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: ./.github/actions/awsiamsecurityreport

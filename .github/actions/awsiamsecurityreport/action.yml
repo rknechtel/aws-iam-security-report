@@ -1,0 +1,182 @@
+# *****************************************************************
+#
+# Project: aws-iam-security-report
+# GitHub Action: aws-iam-security-report\.github\actions\action.yml 
+# Date: 07/20/2021
+# Created By: Richard Knechtel
+#
+# Note:
+# Tags trigger this pipeline.
+#
+# Note: 
+# Replace: 123456789012
+# With your account number
+# *****************************************************************
+
+name: Build aws-iam-security-report Lambda Push to S3 and Deploy
+description: Build push deploy the aws-iam-security-report Lambda
+
+
+# Pipeline Steps
+runs:
+    using: composite
+    steps:
+
+    - name: Set short git commit SHA
+      id: vars
+      run: |
+        github_sha_short=$(git rev-parse --short ${{ github.sha }})
+        echo "GITHUB_SHORT_SHA=$github_sha_short" >> $GITHUB_ENV
+        echo "github Ref Name: ${{ github.ref_name }}"
+        branchtag_name=${{ github.ref_name }}
+        echo "BUILD_SOURCEBRANCHTAGNAME=$branchtag_name" >> $GITHUB_ENV
+      shell: bash
+
+    - name: Confirm git commit SHA output
+      run: echo ${{ env.GITHUB_SHORT_SHA }}
+      shell: bash
+
+  # ======================================================
+  # Install Required items for a Python 3.11.x lambda
+    - name: Install needed items For Python 3.11.x Lambda
+      run: |
+        echo "Short SHA: ${{ env.GITHUB_SHORT_SHA }}"
+        sudo apt-get -y update
+        sudo apt-get install -y --no-install-recommends apt-utils wget zip unzip curl sudo gnupg jq
+        # Install Newer Python - need python3.11-venv to create Virtual Enviroments in pipeline.
+        sudo add-apt-repository ppa:deadsnakes/ppa -y && sudo apt update
+        sudo apt install -y python3.11-distutils python3.11-dev python3.11-venv
+        sudo apt install -y python3.11
+        # Install AWS CLI
+        curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+        unzip awscliv2.zip
+        sudo ./aws/install --update
+        rm -rf aws
+        rm awscliv2.zip
+        echo "Check AWS CLI Version"
+        aws --version
+        echo "Check Python Version"
+        python3.11 --version
+      shell: bash
+
+  # ======================================================
+  # Check if we have AWS Credentials
+    - name: Check AWS credentials
+      id: check-aws-creds
+      shell: bash
+      run: |
+        if [ -n "$AWS_ACCESS_KEY_ID" ] && [ -n "$AWS_SECRET_ACCESS_KEY" ]; then
+          echo "aws_credentials_exist=true" >> $GITHUB_OUTPUT
+          echo "AWS_DEFAULT_REGION=${{ inputs.aws-region }}" >> $GITHUB_ENV
+          echo "AWS_REGION=${{ inputs.aws-region }}" >> $GITHUB_ENV
+          echo "AWS credentials already set, skipping credentials configuration"
+        else
+          echo "aws_credentials_exist=false" >> $GITHUB_OUTPUT
+          echo "AWS credentials not found, will configure them"
+        fi
+
+  # ======================================================
+  # Set AWS varaibles
+  # NOTE: 
+  # NEED this for running AWS CLI commands in Bash Script!
+  # See: version_deploy.sh as example
+    - name: Configure AWS Credentials
+      #uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4
+      #uses: aws-actions/configure-aws-credentials@v4
+      uses: aws-actions/configure-aws-credentials@v4.1.0
+      if: steps.check-aws-creds.outputs.aws_credentials_exist != 'true'
+      with:
+        role-to-assume: arn:aws:iam::123456789012:role/GitHub-OIDC-Role
+        aws-region: us-east-1
+
+  # ======================================================
+  # Run Build Script
+    - name: Run the Lambda Build
+      run: |
+        chmod +x ./build/build.sh
+        ./build/build.sh
+      shell: bash
+
+  # ======================================================
+  # Run Deploy Env Script Script
+    - name: Run the Deploy ENV Export Script
+      run: |
+        chmod +x ./build/deploy-env-export.sh
+        ./build/deploy-env-export.sh
+      env:
+        GITHUB_SHORT_SHA: ${{ env.GITHUB_SHORT_SHA }}
+        BUILD_SOURCEBRANCHTAGNAME: ${{ env.BUILD_SOURCEBRANCHTAGNAME }}
+        APP_NAME: ${{ env.APP_NAME }}
+      shell: bash
+
+  # ======================================================
+  # Upload lambda zip
+    - name: Upload aws-iam-security-report Lambda Zip
+      #uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v4.6.2
+      with:
+        name: lambda.zip
+        path: ./
+        retention-days: 7
+        overwrite: true
+
+  # ===============================================================
+  # Copy lambda.zip file to $BUILD_SOURCEVERSION_SHORTSHA.zip
+    - name: Copy lambda.zip file to ${{ env.BUILD_SOURCEVERSION_SHORTSHA }}.zip
+      run: |
+        echo ${{ env.BUILD_SOURCEVERSION_SHORTSHA }}
+        cp lambda.zip ${{ env.BUILD_SOURCEVERSION_SHORTSHA }}.zip
+        ls -al *.zip
+      shell: bash
+      
+  # ======================================================
+  # AWS S3 Upload lambda.zip
+    - name: Upload lambda.zip to S3
+      # run: aws s3 cp ./aws-iam-security-report/lambda.zip ${{ env.S3_BUCKET }}/${{ env.S3_KEY }}/
+      run: aws s3 cp lambda.zip s3://${{ env.S3_BUCKET }}/${{ env.S3_KEY }}/
+      shell: bash
+
+
+  # ======================================================
+  # AWS S3 Upload $BUILD_SOURCEVERSION_SHORTSHA.zip
+    - name: Upload BUILD_SOURCEVERSION_SHORTSHA.zip to S3
+      # run: aws s3 cp ./aws-iam-security-report/${{ env.BUILD_SOURCEVERSION_SHORTSHA }}.zip ${{ env.S3_BUCKET }}/${{ env.S3_KEY }}/
+      run: aws s3 cp ${{ env.BUILD_SOURCEVERSION_SHORTSHA }}.zip s3://${{ env.S3_BUCKET }}/${{ env.S3_KEY }}/
+      shell: bash
+
+  # ===============================================================
+  # Verify values for lambda deployment
+    - name: Verify values for lambda deployment
+      run: |
+        echo "Verifying Values for Lambda"
+        echo "Build Sourceversion ShortSHA: ${{ env.BUILD_SOURCEVERSION_SHORTSHA }}"
+        echo "Release Color: $RELEASE_COLOR"
+        echo "Release Color Upper: $RELEASE_COLOR_UPPER"
+        echo "Lambda Fuction Name: $LAMBDA_BASE_NAME"
+        echo "S3 Bucket: ${{ env.S3_BUCKET }}"
+        echo "S3 Key: ${{ env.S3_KEY }}"
+        echo "S3_FILE_KEY: ${{ env.S3_KEY }}/lambda.zip"
+        echo "Done Verifying Values for Lambda"
+      shell: bash
+
+  # ======================================================
+  # Run Lambda Version Deploy Script
+    - name: Run Lambda Version Deploy Script
+      run: |
+        echo "Running Lambda Deploy"
+        chmod +x ./build/version_deploy.sh
+        ./build/version_deploy.sh
+      env:
+        LAMBDA_BASE_NAME: ${{ env.LAMBDA_BASE_NAME }}
+        DEPLOY_ENV_LOWER: ${{ env.DEPLOY_ENV_LOWER }}
+        SCRIPT_AWS_ACCESS_KEY_ID: $AWS_ACCESS_KEY_ID
+        SCRIPT_AWS_SECRET_ACCESS_KEY: $AWS_SECRET_ACCESS_KEY
+        S3_BUCKET: ${{ env.S3_BUCKET }}
+        S3_FILE_KEY: ${{ env.S3_KEY }}/lambda.zip
+      shell: bash
+
+  # ======================================================
+  # Done Running Workflow
+    - name: Done Running Workflow
+      run: echo "Done running aws-iam-security-report Lambda Workflow"
+      shell: bash
